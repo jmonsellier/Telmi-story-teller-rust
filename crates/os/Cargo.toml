@@ -1,6 +1,6 @@
 [package]
 name = "telmi-os"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 description = "Conteuse d'histoires pour Miyoo Mini Plus, remplaçant robuste de storyTeller (Telmi OS)"

@@ -26,6 +26,25 @@ const BATTERY_REFRESH_MS: i64 = 10_000;
 
 pub const TEXT_16: Style = Style::new(Weight::Regular, 16, Color::WHITE_60);
 
+/// Dernier niveau de batterie lu, et l'heure de cette lecture (`None` : jamais lu).
+#[derive(Default)]
+struct Battery {
+    percent: i32,
+    read_at: Option<i64>,
+}
+
+impl Battery {
+    /// Relit le niveau au premier appel, puis toutes les 10 s ; vrai s'il a changé.
+    fn refresh(&mut self, now: i64, read: impl FnOnce() -> i32) -> bool {
+        if self.read_at.is_some_and(|t| now - t <= BATTERY_REFRESH_MS) {
+            return false;
+        }
+        self.read_at = Some(now);
+        let percent = read();
+        std::mem::replace(&mut self.percent, percent) != percent
+    }
+}
+
 /// Horloge monotone, insensible aux changements d'heure du système.
 pub struct Clock(Instant);
 
@@ -138,7 +157,7 @@ pub struct Ctx {
     pub autosleep: AutoSleep,
     volume_until: Option<i64>,
     brightness_until: Option<i64>,
-    battery: (i32, i64),
+    battery: Battery,
     #[cfg(not(target_arch = "arm"))]
     snapshots: Option<crate::sim::Snapshots>,
 }
@@ -167,7 +186,7 @@ impl Ctx {
             autosleep,
             volume_until: None,
             brightness_until: None,
-            battery: (100, i64::MIN),
+            battery: Battery::default(),
             #[cfg(not(target_arch = "arm"))]
             snapshots: crate::sim::Snapshots::from_env(),
         }
@@ -249,12 +268,21 @@ impl Ctx {
         }
     }
 
-    fn draw_battery(&mut self) {
+    fn read_battery(&mut self) -> bool {
         let now = self.now_ms();
-        if now - self.battery.1 > BATTERY_REFRESH_MS {
-            self.battery = (self.hw.battery_percent(), now);
+        self.battery.refresh(now, || self.hw.battery_percent())
+    }
+
+    /// Réaffiche le niveau s'il a changé pendant qu'un écran fixe reste allumé.
+    pub fn update_battery(&mut self) {
+        if self.screen_on() && self.read_battery() {
+            self.present();
         }
-        let percent = self.battery.0;
+    }
+
+    fn draw_battery(&mut self) {
+        self.read_battery();
+        let percent = self.battery.percent;
         let (icon, color) = match percent {
             ..6 => ("storytellerBatteryEmpty.png", Color::RED),
             6..20 => ("storytellerBatteryLow.png", Color::ORANGE),
@@ -401,6 +429,17 @@ mod tests {
         assert!(lock.is_unlocking());
         lock.check(6300);
         assert!(!lock.is_locked());
+    }
+
+    #[test]
+    fn battery_is_read_at_startup_then_every_ten_seconds() {
+        let mut battery = Battery::default();
+        assert!(battery.refresh(0, || 64), "lu dès le premier affichage");
+        assert_eq!(battery.percent, 64);
+        assert!(!battery.refresh(10_000, || panic!("relu trop tôt")));
+        assert!(battery.refresh(10_001, || 5));
+        assert_eq!(battery.percent, 5);
+        assert!(!battery.refresh(20_002, || 5), "niveau inchangé");
     }
 
     #[test]

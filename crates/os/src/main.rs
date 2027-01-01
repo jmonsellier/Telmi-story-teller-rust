@@ -127,6 +127,7 @@ fn tick(ctx: &mut Ctx, shell: &mut Shell, input: &mut Input, keys: &mut Keys, ev
     let mut refresh = ctx.lock.check(now);
     refresh |= ctx.check_bars();
     shell.update(ctx);
+    ctx.update_battery();
 
     events.clear();
     input.wait(ctx.sdl(), TICK_MS, events);
