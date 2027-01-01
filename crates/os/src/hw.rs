@@ -2,17 +2,26 @@
 //! batterie et arrêt. Les chemins et formules sont ceux de Telmi OS
 //! (`volume.h`, `display.h`, `battery.h`, `system.h`).
 //!
-//! Hors de la console (simulateur), tout est sans effet.
+//! Hors de la console (simulateur), tout est sans effet, sauf la batterie si
+//! `TELMI_BATTERY_DIR` désigne un dossier contenant `percBat` et `.axp_result`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::Paths;
 
 pub const VOLUME_MAX: i32 = 25;
 pub const BRIGHTNESS_MAX: i32 = 10;
 
+/// Lecture de la batterie ; `None` si un fichier est absent ou en cours d'écriture.
+pub struct BatteryReading {
+    pub percent: Option<i32>,
+    pub charging: Option<bool>,
+}
+
 pub struct Hardware {
     enabled: bool,
+    /// Dossier où `batmon` écrit l'état de la batterie (absent : simulateur).
+    battery_dir: Option<PathBuf>,
     screen_on: bool,
     volume: i32,
     brightness: i32,
@@ -21,7 +30,12 @@ pub struct Hardware {
 impl Hardware {
     pub fn detect() -> Hardware {
         let enabled = cfg!(target_arch = "arm") && Path::new("/dev/mi_ao").exists();
-        Hardware { enabled, screen_on: true, volume: 0, brightness: 0 }
+        let battery_dir = if enabled {
+            Some(PathBuf::from("/tmp"))
+        } else {
+            std::env::var_os("TELMI_BATTERY_DIR").map(PathBuf::from)
+        };
+        Hardware { enabled, battery_dir, screen_on: true, volume: 0, brightness: 0 }
     }
 
     pub fn screen_on(&self) -> bool {
@@ -78,15 +92,17 @@ impl Hardware {
         }
     }
 
-    /// Pourcentage écrit par `batmon` dans `/tmp/percBat`.
-    pub fn battery_percent(&self) -> i32 {
-        if !self.enabled {
-            return 100;
+    /// Niveau (`percBat`) et charge (`.axp_result`) écrits par `batmon`, qui met
+    /// le second à jour dans la seconde suivant un branchement ou un débranchement.
+    pub fn battery(&self) -> BatteryReading {
+        let Some(dir) = &self.battery_dir else {
+            return BatteryReading { percent: Some(100), charging: Some(false) };
+        };
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        BatteryReading {
+            percent: read("percBat").and_then(|s| parse_percent(&s)),
+            charging: read(".axp_result").and_then(|s| parse_charging(&s)),
         }
-        std::fs::read_to_string("/tmp/percBat")
-            .ok()
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .map_or(0, |p| p.clamp(0, 100))
     }
 
     /// Demande l'arrêt à `runtime.sh` et sauvegarde l'heure, comme `system_shutdown`.
@@ -102,6 +118,18 @@ impl Hardware {
         // SAFETY: sync() n'a pas de précondition.
         unsafe { libc::sync() };
     }
+}
+
+/// La Miyoo Mini (sans Plus) annonce 500 pendant la charge : ramené à 100.
+fn parse_percent(text: &str) -> Option<i32> {
+    text.trim().parse::<i32>().ok().map(|p| p.clamp(0, 100))
+}
+
+/// `{"battery":64, "voltage":3900, "charging":3}` : 3 signifie « en charge ».
+fn parse_charging(text: &str) -> Option<bool> {
+    let (_, value) = text.split_once("\"charging\":")?;
+    let (value, _) = value.split_once('}')?;
+    value.trim().parse::<i32>().ok().map(|v| v == 3)
 }
 
 const PWM_DIR: &str = "/sys/devices/soc0/soc/1f003400.pwm/pwm/pwmchip0/";
@@ -164,3 +192,19 @@ fn set_volume_raw(value: i32) {
 
 #[cfg(not(target_arch = "arm"))]
 fn set_volume_raw(_value: i32) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_battery_files() {
+        assert_eq!(parse_percent("64\n"), Some(64));
+        assert_eq!(parse_percent("500"), Some(100));
+        assert_eq!(parse_percent(""), None, "fichier en cours d'écriture");
+        assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":3}"#), Some(true));
+        assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":0}"#), Some(false));
+        assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":"#), None);
+        assert_eq!(parse_charging(""), None);
+    }
+}

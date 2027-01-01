@@ -81,6 +81,10 @@ TELMI_ROOT=~/sd cargo run --release -p telmi-os
 
 Clavier : flèches, Entrée = A, Retour arrière = Home, Espace = pause, Échap = Menu, `+`/`-` = volume.
 
+La batterie affiche 100 %, sauf si `TELMI_BATTERY_DIR` désigne un dossier contenant les fichiers que
+`batmon` écrit sur la console : `percBat` (`64`) et `.axp_result`
+(`{"battery":64, "voltage":3900, "charging":3}`, 3 = en charge).
+
 Mode scripté (captures PNG de chaque écran) :
 
 ```sh

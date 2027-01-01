@@ -10,7 +10,7 @@ use std::time::Instant;
 use crate::audio::Audio;
 use crate::config::{Parameters, Paths};
 use crate::gfx::{Canvas, Color, ImageCache};
-use crate::hw::{Hardware, BRIGHTNESS_MAX, VOLUME_MAX};
+use crate::hw::{BatteryReading, Hardware, BRIGHTNESS_MAX, VOLUME_MAX};
 use crate::sdl::Sdl;
 use crate::text::{Align, Style, Text, Weight};
 
@@ -22,26 +22,36 @@ const LOCK_HOLD_MS: i64 = 1200;
 const LOCK_NOTICE_MS: i64 = 2500;
 /// Durée d'affichage des barres de volume et de luminosité.
 const BAR_NOTICE_MS: i64 = 2000;
-const BATTERY_REFRESH_MS: i64 = 10_000;
+const BATTERY_REFRESH_MS: i64 = 1_000;
+/// Éclair affiché pendant la charge : (décalage, largeur) de chaque ligne de pixels.
+const BOLT: [(i32, i32); 14] = [
+    (5, 3), (4, 3), (4, 3), (3, 3), (2, 4), (1, 4), (1, 8),
+    (0, 8), (4, 4), (4, 3), (3, 3), (3, 2), (2, 2), (2, 1),
+];
 
 pub const TEXT_16: Style = Style::new(Weight::Regular, 16, Color::WHITE_60);
 
-/// Dernier niveau de batterie lu, et l'heure de cette lecture (`None` : jamais lu).
+/// Dernier état de la batterie lu, et l'heure de cette lecture (`None` : jamais lu).
 #[derive(Default)]
 struct Battery {
     percent: i32,
+    charging: bool,
     read_at: Option<i64>,
 }
 
 impl Battery {
-    /// Relit le niveau au premier appel, puis toutes les 10 s ; vrai s'il a changé.
-    fn refresh(&mut self, now: i64, read: impl FnOnce() -> i32) -> bool {
-        if self.read_at.is_some_and(|t| now - t <= BATTERY_REFRESH_MS) {
+    /// Relit l'état au premier appel, puis chaque seconde ; vrai s'il a changé.
+    /// Une valeur illisible (fichier en cours d'écriture) laisse la précédente.
+    fn refresh(&mut self, now: i64, read: impl FnOnce() -> BatteryReading) -> bool {
+        if self.read_at.is_some_and(|t| now - t < BATTERY_REFRESH_MS) {
             return false;
         }
         self.read_at = Some(now);
-        let percent = read();
-        std::mem::replace(&mut self.percent, percent) != percent
+        let before = (self.percent, self.charging);
+        let reading = read();
+        self.percent = reading.percent.unwrap_or(self.percent);
+        self.charging = reading.charging.unwrap_or(self.charging);
+        before != (self.percent, self.charging)
     }
 }
 
@@ -270,10 +280,10 @@ impl Ctx {
 
     fn read_battery(&mut self) -> bool {
         let now = self.now_ms();
-        self.battery.refresh(now, || self.hw.battery_percent())
+        self.battery.refresh(now, || self.hw.battery())
     }
 
-    /// Réaffiche le niveau s'il a changé pendant qu'un écran fixe reste allumé.
+    /// Réaffiche la batterie si elle a changé pendant qu'un écran fixe reste allumé.
     pub fn update_battery(&mut self) {
         if self.screen_on() && self.read_battery() {
             self.present();
@@ -294,6 +304,11 @@ impl Ctx {
         }
         let style = Style { color, ..TEXT_16 };
         self.text.draw(&mut self.frame, &format!("{percent}%"), style, 555, 2, Align::Center);
+        if self.battery.charging {
+            for (row, (offset, width)) in (0..).zip(BOLT) {
+                self.frame.fill_rect(609 + offset, 5 + row, width, 1, Color::YELLOW);
+            }
+        }
     }
 
     fn draw_lock(&mut self) {
@@ -432,14 +447,19 @@ mod tests {
     }
 
     #[test]
-    fn battery_is_read_at_startup_then_every_ten_seconds() {
+    fn battery_is_read_at_startup_then_every_second() {
+        let reading = |percent, charging| move || BatteryReading { percent, charging };
         let mut battery = Battery::default();
-        assert!(battery.refresh(0, || 64), "lu dès le premier affichage");
+        assert!(battery.refresh(0, reading(Some(64), Some(false))), "lu dès le premier affichage");
         assert_eq!(battery.percent, 64);
-        assert!(!battery.refresh(10_000, || panic!("relu trop tôt")));
-        assert!(battery.refresh(10_001, || 5));
+        assert!(!battery.refresh(999, || panic!("relu trop tôt")));
+        assert!(battery.refresh(1_000, reading(Some(5), Some(false))));
         assert_eq!(battery.percent, 5);
-        assert!(!battery.refresh(20_002, || 5), "niveau inchangé");
+        assert!(!battery.refresh(2_000, reading(Some(5), Some(false))), "état inchangé");
+        assert!(battery.refresh(3_000, reading(Some(5), Some(true))), "console branchée");
+        assert!(!battery.refresh(4_000, reading(None, None)), "fichiers illisibles");
+        assert!(battery.charging && battery.percent == 5);
+        assert!(battery.refresh(5_000, reading(Some(5), Some(false))), "console débranchée");
     }
 
     #[test]
