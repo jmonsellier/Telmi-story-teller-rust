@@ -23,6 +23,11 @@ const LOCK_NOTICE_MS: i64 = 2500;
 /// Durée d'affichage des barres de volume et de luminosité.
 const BAR_NOTICE_MS: i64 = 2000;
 const BATTERY_REFRESH_MS: i64 = 1_000;
+/// Niveau à partir duquel on éteint proprement, avant la coupure.
+const BATTERY_CRITICAL_PERCENT: i32 = 3;
+/// Durée continue sous ce seuil avant d'éteindre : `batmon` mesure toutes les
+/// 15 s, une seule mesure fausse ne suffit donc pas.
+const BATTERY_CRITICAL_MS: i64 = 30_000;
 /// Éclair affiché pendant la charge : (décalage, largeur) de chaque ligne de pixels.
 const BOLT: [(i32, i32); 14] = [
     (5, 3), (4, 3), (4, 3), (3, 3), (2, 4), (1, 4), (1, 8),
@@ -31,12 +36,14 @@ const BOLT: [(i32, i32); 14] = [
 
 pub const TEXT_16: Style = Style::new(Weight::Regular, 16, Color::WHITE_60);
 
-/// Dernier état de la batterie lu, et l'heure de cette lecture (`None` : jamais lu).
+/// Dernier état connu de la batterie (`None` : jamais lu).
 #[derive(Default)]
 struct Battery {
-    percent: i32,
-    charging: bool,
+    percent: Option<i32>,
+    charging: Option<bool>,
     read_at: Option<i64>,
+    /// Début de la période passée sous le seuil critique, hors charge.
+    critical_since: Option<i64>,
 }
 
 impl Battery {
@@ -49,9 +56,16 @@ impl Battery {
         self.read_at = Some(now);
         let before = (self.percent, self.charging);
         let reading = read();
-        self.percent = reading.percent.unwrap_or(self.percent);
-        self.charging = reading.charging.unwrap_or(self.charging);
+        self.percent = reading.percent.or(self.percent);
+        self.charging = reading.charging.or(self.charging);
+        let critical =
+            self.percent.is_some_and(|p| p <= BATTERY_CRITICAL_PERCENT) && self.charging == Some(false);
+        self.critical_since = critical.then(|| self.critical_since.unwrap_or(now));
         before != (self.percent, self.charging)
+    }
+
+    fn is_critical(&self, now: i64) -> bool {
+        self.critical_since.is_some_and(|t| now - t >= BATTERY_CRITICAL_MS)
     }
 }
 
@@ -283,16 +297,22 @@ impl Ctx {
         self.battery.refresh(now, || self.hw.battery())
     }
 
-    /// Réaffiche la batterie si elle a changé pendant qu'un écran fixe reste allumé.
+    /// Relit la batterie, même écran éteint, et la réaffiche si elle a changé
+    /// pendant qu'un écran fixe reste allumé.
     pub fn update_battery(&mut self) {
-        if self.screen_on() && self.read_battery() {
+        if self.read_battery() && self.screen_on() {
             self.present();
         }
     }
 
+    /// Vrai quand il faut éteindre avant que la batterie ne coupe la console.
+    pub fn battery_critical(&self) -> bool {
+        self.battery.is_critical(self.now_ms())
+    }
+
     fn draw_battery(&mut self) {
         self.read_battery();
-        let percent = self.battery.percent;
+        let percent = self.battery.percent.unwrap_or(0);
         let (icon, color) = match percent {
             ..6 => ("storytellerBatteryEmpty.png", Color::RED),
             6..20 => ("storytellerBatteryLow.png", Color::ORANGE),
@@ -304,7 +324,7 @@ impl Ctx {
         }
         let style = Style { color, ..TEXT_16 };
         self.text.draw(&mut self.frame, &format!("{percent}%"), style, 555, 2, Align::Center);
-        if self.battery.charging {
+        if self.battery.charging == Some(true) {
             for (row, (offset, width)) in (0..).zip(BOLT) {
                 self.frame.fill_rect(609 + offset, 5 + row, width, 1, Color::YELLOW);
             }
@@ -451,15 +471,36 @@ mod tests {
         let reading = |percent, charging| move || BatteryReading { percent, charging };
         let mut battery = Battery::default();
         assert!(battery.refresh(0, reading(Some(64), Some(false))), "lu dès le premier affichage");
-        assert_eq!(battery.percent, 64);
+        assert_eq!(battery.percent, Some(64));
         assert!(!battery.refresh(999, || panic!("relu trop tôt")));
         assert!(battery.refresh(1_000, reading(Some(5), Some(false))));
-        assert_eq!(battery.percent, 5);
+        assert_eq!(battery.percent, Some(5));
         assert!(!battery.refresh(2_000, reading(Some(5), Some(false))), "état inchangé");
         assert!(battery.refresh(3_000, reading(Some(5), Some(true))), "console branchée");
         assert!(!battery.refresh(4_000, reading(None, None)), "fichiers illisibles");
-        assert!(battery.charging && battery.percent == 5);
+        assert_eq!((battery.percent, battery.charging), (Some(5), Some(true)));
         assert!(battery.refresh(5_000, reading(Some(5), Some(false))), "console débranchée");
+    }
+
+    #[test]
+    fn battery_is_critical_only_after_thirty_seconds_unplugged() {
+        // État tenu pendant `from..to` secondes ; vrai si l'extinction est demandée à la fin.
+        fn hold(battery: &mut Battery, from: i64, to: i64, percent: Option<i32>, charging: Option<bool>) -> bool {
+            for second in from..to {
+                battery.refresh(second * 1_000, || BatteryReading { percent, charging });
+            }
+            battery.is_critical((to - 1) * 1_000)
+        }
+        let unplugged = Some(false);
+        let mut battery = Battery::default();
+        assert!(!hold(&mut battery, 0, 60, None, None), "aucune mesure");
+        assert!(!hold(&mut battery, 60, 120, Some(2), None), "état de charge inconnu");
+        assert!(!hold(&mut battery, 120, 180, Some(4), unplugged), "au-dessus du seuil");
+        assert!(!hold(&mut battery, 180, 200, Some(3), unplugged), "trop tôt");
+        assert!(!hold(&mut battery, 200, 201, Some(4), unplugged), "remontée : on repart de zéro");
+        assert!(!hold(&mut battery, 201, 231, Some(3), unplugged), "29 s");
+        assert!(hold(&mut battery, 231, 232, None, None), "30 s, même si la dernière lecture échoue");
+        assert!(!hold(&mut battery, 232, 300, Some(3), Some(true)), "branchée");
     }
 
     #[test]

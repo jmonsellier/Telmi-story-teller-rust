@@ -17,6 +17,9 @@ dans les menus. Causes trouvées dans son code :
 | verrou audio gardé pendant le parcours d'un mp3 sur la SD (gel) | décodage dans un thread, sortie son sans entrée-sortie |
 | boucle principale à 100 % du processeur | attente bloquante des boutons |
 | plantage = écran figé jusqu'à épuisement de la batterie | reprise sur panique, relance par `runtime.sh`, repli sur l'original |
+| batterie vide = coupure nette, progression perdue | extinction propre à 3 % hors charge, position enregistrée |
+| charge invisible pendant l'utilisation | éclair à côté de la batterie |
+| reprise à la seconde près, en pleine phrase | reprise 5 secondes plus tôt |
 | divisions par zéro, index hors limites, `strcpy` sans borne sur des données de la carte | données vérifiées, histoire illisible = retour au titre |
 
 ## Installation

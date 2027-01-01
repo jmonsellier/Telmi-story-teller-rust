@@ -128,6 +128,10 @@ fn tick(ctx: &mut Ctx, shell: &mut Shell, input: &mut Input, keys: &mut Keys, ev
     refresh |= ctx.check_bars();
     shell.update(ctx);
     ctx.update_battery();
+    if ctx.battery_critical() {
+        log!("batterie critique, extinction avant la coupure");
+        return false;
+    }
 
     events.clear();
     input.wait(ctx.sdl(), TICK_MS, events);

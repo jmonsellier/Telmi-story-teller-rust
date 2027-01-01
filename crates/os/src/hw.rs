@@ -122,7 +122,7 @@ impl Hardware {
 
 /// La Miyoo Mini (sans Plus) annonce 500 pendant la charge : ramené à 100.
 fn parse_percent(text: &str) -> Option<i32> {
-    text.trim().parse::<i32>().ok().map(|p| p.clamp(0, 100))
+    text.trim().parse::<i32>().ok().filter(|p| *p >= 0).map(|p| p.min(100))
 }
 
 /// `{"battery":64, "voltage":3900, "charging":3}` : 3 signifie « en charge ».
@@ -202,6 +202,7 @@ mod tests {
         assert_eq!(parse_percent("64\n"), Some(64));
         assert_eq!(parse_percent("500"), Some(100));
         assert_eq!(parse_percent(""), None, "fichier en cours d'écriture");
+        assert_eq!(parse_percent("-1092"), None, "mesure ratée de batmon");
         assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":3}"#), Some(true));
         assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":0}"#), Some(false));
         assert_eq!(parse_charging(r#"{"battery":2, "voltage":3500, "charging":"#), None);

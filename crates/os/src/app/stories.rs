@@ -3,7 +3,8 @@
 //! Différences voulues avec Telmi OS :
 //! - l'histoire est lue en flux vers une forme compacte (voir `telmi-story`) ;
 //! - une histoire illisible ramène au titre avec un message au lieu de figer ;
-//! - seuls les dossiers contenant un `nodes.json` sont listés.
+//! - seuls les dossiers contenant un `nodes.json` sont listés ;
+//! - une lecture sauvegardée reprend 5 s plus tôt.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,8 @@ const NIGHT_PLAYLIST_MAX: usize = 16;
 const TILES_PER_PAGE: usize = 9;
 /// Secondes d'affichage de la frise après un appui pendant une lecture sans image.
 const TIMELINE_SECS: i64 = 5;
+/// Recul à la reprise d'une lecture sauvegardée, pour ne pas repartir en pleine phrase.
+const RESUME_REWIND_SECS: f64 = 5.0;
 
 /// Action à déclencher quand l'audio en cours se termine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +89,7 @@ impl Stories {
                 self.night_mode = true;
                 self.night_playlist = n.playlist.iter().map(PathBuf::from).take(NIGHT_PLAYLIST_MAX).collect();
                 self.night_index = n.index.min(self.night_playlist.len() - 1);
-                return self.night_resume(ctx, n.time);
+                return self.night_resume(ctx, resume_position(n.time));
             }
             Some(SessionState::Stories(s)) | Some(SessionState::NightModeTitle(s)) => {
                 if let Some(index) = self.position(&s.story_dir) {
@@ -200,7 +203,7 @@ impl Stories {
         let seed = ctx.now_ms() as u64 ^ (self.index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut player = Player::new(story, seed);
         let now = ctx.now();
-        let (resume, time) = resume.map_or((None, 0.0), |(r, t)| (Some(r), t));
+        let (resume, time) = resume.map_or((None, 0.0), |(r, t)| (Some(r), resume_position(t)));
         let step = player.start(resume.as_ref(), now);
         self.player = Some(player);
         self.on_step(ctx, step, time);
@@ -663,6 +666,10 @@ impl Stories {
     }
 }
 
+fn resume_position(saved: f64) -> f64 {
+    (saved - RESUME_REWIND_SECS).max(0.0)
+}
+
 /// Dossiers d'histoires triés comme Telmi (ordre des octets), sans dossiers cachés.
 fn scan_stories(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -687,4 +694,16 @@ fn scan_saves(root: &Path, list: &[String]) -> Vec<bool> {
         }
     }
     has_save
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumes_five_seconds_earlier() {
+        assert_eq!(resume_position(42.5), 37.5);
+        assert_eq!(resume_position(3.0), 0.0);
+        assert_eq!(resume_position(0.0), 0.0);
+    }
 }
